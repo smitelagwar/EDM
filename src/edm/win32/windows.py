@@ -304,14 +304,16 @@ def _build_window_info(
 def list_windows(
     include_minimized: bool = True,
     include_cloaked: bool = False,
+    *,
+    include_owned: bool = False,
 ) -> list[WindowInfo]:
-    """Enumerate visible top-level unowned windows in Z-order."""
+    """Enumerate visible top-level windows in Z-order, optionally including owned dialogs."""
     hwnds: list[int] = []
 
     def _cb(hwnd: int, _lparam: int) -> bool:
         if not _IsWindowVisible(hwnd):
             return True
-        if _GetWindow(hwnd, _GW_OWNER):
+        if not include_owned and _GetWindow(hwnd, _GW_OWNER):
             return True
         hwnds.append(int(hwnd))
         return True

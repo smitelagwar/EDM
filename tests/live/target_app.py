@@ -35,6 +35,7 @@ def main() -> int:
     root.title("EDM Target")
     root.geometry("800x600+100+100")
     root.resizable(False, False)
+    root.attributes("-topmost", True)
 
     # Top color-square strip with zero border/highlight so (40,40), (160,40), (280,40) are exact.
     color_canvas = tk.Canvas(
@@ -101,6 +102,7 @@ def main() -> int:
     )
 
     root.update_idletasks()
+    root.update()
     with contextlib.suppress(Exception):
         ctypes.windll.user32.SetWindowTextW(ok_btn.winfo_id(), "EDM-OK")
     write_event("ready")

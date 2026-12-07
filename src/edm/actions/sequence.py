@@ -5,12 +5,13 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from edm.actions.addressing import Address, resolve_point
 from edm.actions.keys import parse_chord
 from edm.capture.select import parse_target
 from edm.errors import EdmError, ErrorCode
+from edm.win32.windows import parse_window_query
 
 if TYPE_CHECKING:
     from edm.service import Edm, Result
@@ -33,12 +34,73 @@ ALLOWED_STEP_TOOLS: frozenset[str] = frozenset(
 _MAX_STEPS = 25
 
 
+ExpectationKind = Literal["window", "window_gone", "text", "value"]
+
+
+@dataclass(frozen=True)
+class Expectation:
+    """A state to verify after the action has been dispatched."""
+
+    kind: ExpectationKind
+    query: str
+    target: str = "screen"
+    timeout_s: float = 10.0
+    value: str | None = None
+
+    @classmethod
+    def parse(cls, raw: Any, index: int) -> Expectation:
+        if not isinstance(raw, dict):
+            raise EdmError(ErrorCode.INVALID_ARGUMENT, f"Step {index} expect must be an object.")
+        extra = raw.keys() - {"kind", "query", "target", "timeout_s", "value"}
+        kind = raw.get("kind")
+        if extra or kind not in ("window", "window_gone", "text", "value"):
+            raise EdmError(ErrorCode.INVALID_ARGUMENT, f"Step {index} has an invalid expectation.")
+        query = raw.get("query")
+        if not isinstance(query, str):
+            raise EdmError(
+                ErrorCode.INVALID_ARGUMENT, f"Step {index} expect query must be a string."
+            )
+        return cls(
+            cast(ExpectationKind, kind),
+            query,
+            raw.get("target", "screen"),
+            raw.get("timeout_s", 10.0),
+            raw.get("value"),
+        )
+
+    def validate(self) -> None:
+        if not isinstance(self.query, str) or not self.query.strip():
+            raise EdmError(ErrorCode.INVALID_ARGUMENT, "expect requires a non-empty query.")
+        if (
+            isinstance(self.timeout_s, bool)
+            or not isinstance(self.timeout_s, (int, float))
+            or not 0 < self.timeout_s <= 60.0
+        ):
+            raise EdmError(ErrorCode.INVALID_ARGUMENT, "expect timeout_s must be in (0, 60].")
+        if not isinstance(self.target, str):
+            raise EdmError(ErrorCode.INVALID_ARGUMENT, "expect target must be a string.")
+        if self.kind in ("window", "window_gone"):
+            parse_window_query(self.query)
+        else:
+            parsed = parse_target(self.target)
+            if parsed.query is not None:
+                parse_window_query(parsed.query)
+            if self.kind == "value" and (
+                parsed.kind != "window" or not isinstance(self.value, str)
+            ):
+                raise EdmError(
+                    ErrorCode.INVALID_ARGUMENT,
+                    "expect value requires a window target and an expected string value.",
+                )
+
+
 @dataclass(frozen=True)
 class Step:
     """Single step in a ``run_sequence`` batch."""
 
     tool: str
     args: dict[str, Any]
+    expect: Expectation | None = None
 
 
 def _address_from_args(args: dict[str, Any]) -> Address:
@@ -87,7 +149,8 @@ def parse_steps(raw_steps: Sequence[Step | dict[str, Any]]) -> list[Step]:
                     f"Step {idx} must have string 'tool' and dict 'args'.",
                     details={"index": idx},
                 )
-            steps.append(Step(tool=tool, args=dict(args)))
+            expect = Expectation.parse(item["expect"], idx) if "expect" in item else None
+            steps.append(Step(tool=tool, args=dict(args), expect=expect))
         else:
             raise EdmError(
                 ErrorCode.INVALID_ARGUMENT,
@@ -106,6 +169,8 @@ def validate_steps(edm: Edm, steps: list[Step]) -> None:
                 f"Step {idx} tool {step.tool!r} is not allowed in run_sequence.",
                 details={"index": idx, "tool": step.tool},
             )
+        if step.expect is not None:
+            step.expect.validate()
         args = step.args
         if step.tool in ("click", "move_mouse", "scroll"):
             resolve_point(edm, _address_from_args(args))
@@ -266,6 +331,10 @@ def execute_sequence(
 
     step_results: list[dict[str, Any]] = []
     completed = 0
+    last_completed_index: int | None = None
+    has_expectations = any(step.expect is not None for step in steps)
+    must_stop = False
+    fresh_target: str | None = None
     last_error: dict[str, Any] | None = None
     aborted = False
 
@@ -284,44 +353,104 @@ def execute_sequence(
                     aborted = True
                     break
 
+                step_result: dict[str, Any] = {"index": idx, "tool": step.tool}
+                sent = False
                 try:
                     _run_step(edm, step)
-                    step_results.append({"index": idx, "tool": step.tool, "ok": True})
+                    sent = True
+                    if step.expect is not None:
+                        expected = step.expect
+                        proof = edm.wait_for(
+                            expected.kind,
+                            target=expected.target,
+                            query=expected.query,
+                            timeout_s=expected.timeout_s,
+                            observe=False,
+                            expected_value=expected.value,
+                            abortable=True,
+                        )
+                        step_result["verification"] = {
+                            **proof.payload["details"],
+                            "matched": True,
+                        }
+                    step_result["ok"] = True
+                    step_results.append(step_result)
                     completed += 1
+                    last_completed_index = idx
                 except EdmError as exc:
                     err_obj = exc.to_payload()["error"]
-                    step_results.append(
-                        {"index": idx, "tool": step.tool, "ok": False, "error": err_obj}
-                    )
+                    step_result.update(ok=False, error=err_obj)
+                    if has_expectations:
+                        state = "sent" if sent else "unconfirmed"
+                        if exc.code == ErrorCode.STALE_OBSERVATION and not sent:
+                            state = "not_sent"
+                        step_result["action_state"] = state
+                        if sent and step.expect is not None:
+                            step_result["verification"] = {
+                                "kind": step.expect.kind,
+                                "matched": False,
+                            }
+                        if exc.code != ErrorCode.ABORTED_BY_USER:
+                            err_obj.update(
+                                retryable=False,
+                                next_step=(
+                                    "Inspect the current application state and resume only "
+                                    "unfinished steps."
+                                ),
+                            )
+                        must_stop = True
+                        obs_id = exc.details.get("observation_id")
+                        if exc.code == ErrorCode.STALE_OBSERVATION and isinstance(obs_id, str):
+                            try:
+                                old = edm.store.get(obs_id)
+                                fresh_target = (
+                                    f"window:hwnd:{old.window['hwnd']}"
+                                    if old.window
+                                    else old.target
+                                )
+                            except EdmError:
+                                pass
+                    step_results.append(step_result)
                     last_error = err_obj
                     if exc.code == ErrorCode.ABORTED_BY_USER:
                         aborted = True
                         break
-                    if stop_on_error:
+                    if stop_on_error or must_stop:
                         break
         finally:
             edm.input_sink.release_held()
 
-    if aborted or (last_error is not None and stop_on_error):
-        return Result(
-            payload={
-                "ok": False,
-                "action": "run_sequence",
-                "error": last_error,
-                "details": {"steps": step_results, "completed": completed},
-                "warnings": [],
-            }
-        )
-
-    shot = edm.screenshot(target="screen")
-    return Result(
-        payload={
-            "ok": True,
-            "action": "run_sequence",
-            "observation": shot.payload["observation"],
-            "details": {"steps": step_results, "completed": completed},
-            "warnings": [],
-        },
-        image=shot.image,
-        mime=shot.mime,
-    )
+    details: dict[str, Any] = {"steps": step_results, "completed": completed}
+    if has_expectations:
+        details["last_completed_index"] = last_completed_index
+    failed = aborted or must_stop or (last_error is not None and stop_on_error)
+    payload: dict[str, Any] = {
+        "ok": not failed,
+        "action": "run_sequence",
+        "details": details,
+        "warnings": [],
+    }
+    if failed:
+        payload["error"] = last_error
+        shot = None
+        if fresh_target is not None:
+            try:
+                shot = edm.screenshot(fresh_target)
+            except EdmError as exc:
+                payload["warnings"].append(
+                    f"Could not refresh the target observation ({exc.code})."
+                )
+    else:
+        try:
+            shot = edm.screenshot(target="screen")
+        except EdmError as exc:
+            if not has_expectations:
+                raise
+            shot = None
+            payload["warnings"].append(
+                f"Sequence completed, but its final screenshot failed ({exc.code})."
+            )
+    if shot is None:
+        return Result(payload=payload)
+    payload["observation"] = shot.payload["observation"]
+    return Result(payload=payload, image=shot.image, mime=shot.mime)

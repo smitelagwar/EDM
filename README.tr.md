@@ -28,7 +28,7 @@ edm doctor
 - [Gemini CLI (`docs/integrations/gemini-cli.md`)](docs/integrations/gemini-cli.md)
 - [Ajan Becerisi (`integrations/skills/edm-desktop/SKILL.md`)](integrations/skills/edm-desktop/SKILL.md)
 
-## MCP Araçları (23) ve CLI Komutları
+## MCP Araçları (24) ve CLI Komutları
 
 | MCP Aracı (`edm`) | CLI Alt Komutu | Açıklama |
 |---|---|---|
@@ -39,6 +39,7 @@ edm doctor
 | `zoom` | `edm zoom --obs ID --x X --y Y --w W --h H` | Alt bölgeyi 4×'e kadar büyütme (önce kayıpsız PNG) |
 | `ui_elements` | `edm elements [--window Q]` | Etkileşimli UIA öğeleri + numaralı Set-of-Mark önizlemesi |
 | `find_text` | `edm find-text QUERY` | Çevrimdışı Windows OCR metin arama (`contains`, `exact`, `regex`) |
+| `find_target` | `edm find-target QUERY --window Q` | Pencere veya bölgede UIA ve OCR ile arama. Eşleşmeleri gözlem işaretleriyle döndürür. |
 | `click` | `edm click --obs ID --x X --y Y` | Adresli tıklama (`obs+xy`, `obs+mark`, `text` veya `screen`) |
 | `move_mouse` | `edm move ...` | İmleci hedefe taşıma |
 | `drag` | `edm drag --from-... --to-...` | İki adres arasında 20 ara noktalı sürükleme |
@@ -52,7 +53,7 @@ edm doctor
 | `launch` | `edm launch TARGET` | Dosya yolu, Başlat Menüsü `.lnk`, AUMID veya URL başlatma |
 | `wait_for` | `edm wait KIND` | `change`, `stable`, `window`, `window_gone` veya `text` bekleme (≤60 s) |
 | `clipboard` | `edm clip get\|set` | Windows panosu metin/görüntü okuma ve yazma |
-| `run_sequence` | `edm seq --steps JSON` | Tek kilit altında ön-doğrulamalı çoklu adım dizisi (≤25 adım) |
+| `run_sequence` | `edm seq --steps JSON` | Tek kilit altında ön-doğrulamalı çoklu adım dizisi (≤25 adım) [Sonucu doğrulanan eylem dizileri](docs/integrations/sequence-verification.md) |
 | `request_user_region` | `edm snip [--prompt P]` | Ekranı dondurup kullanıcıya dikdörtgen seçtirme (`user_snip`) |
 | `get_user_snips` | `edm snip --list` | Son kullanıcı alıntılarını listeleme |
 | — | `edm prune` | 7 gün veya 2 GB sınırını aşan gözlemleri temizleme |

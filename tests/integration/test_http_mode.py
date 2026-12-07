@@ -83,4 +83,5 @@ def test_tools_list_with_token(fake_edm: Edm) -> None:
         )
         assert r.status_code == 200
         tools = r.json()["result"]["tools"]
-        assert len(tools) == 23
+        assert len(tools) == 24
+        assert "find_target" in {tool["name"] for tool in tools}

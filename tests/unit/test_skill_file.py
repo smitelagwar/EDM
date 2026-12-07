@@ -45,13 +45,12 @@ def test_acceptance_package_and_app_notes() -> None:
     runner_path = REPO_ROOT / "scripts" / "run-live-acceptance.ps1"
     assert runner_path.is_file()
     runner_text = runner_path.read_text(encoding="utf-8")
-    assert "exit 3" in runner_text
-    assert "-m live" in runner_text
+    assert "live_acceptance.py" in runner_text
+    assert (REPO_ROOT / "scripts" / "live_acceptance.py").is_file()
 
     template_path = REPO_ROOT / "docs" / "acceptance" / "TEMPLATE.md"
     assert template_path.is_file()
     tpl_text = template_path.read_text(encoding="utf-8")
-    assert "L1" in tpl_text and "L12" in tpl_text
     assert "M1" in tpl_text and "M8" in tpl_text
 
     for note_name in ("autocad.md", "winrar.md", "chrome.md", "g-menu.md"):

@@ -123,6 +123,12 @@ def build_parser() -> argparse.ArgumentParser:
     ft_p.add_argument("--target", default="screen")
     ft_p.add_argument("--match", default="contains", choices=["contains", "exact", "regex"])
 
+    target_p = subparsers.add_parser("find-target", help="Locate a control or text in a window.")
+    target_p.add_argument("query")
+    target_p.add_argument("--window", required=True)
+    target_p.add_argument("--region", nargs=4, type=int, metavar=("X", "Y", "W", "H"))
+    target_p.add_argument("--role")
+
     click_p = subparsers.add_parser("click", help="Click at an addressed point.")
     _add_address_args(click_p)
     click_p.add_argument("--button", default="left", choices=["left", "right", "middle"])
@@ -288,6 +294,9 @@ def _dispatch(args: argparse.Namespace) -> Result | None:
         )
     if args.command == "elements":
         return edm.ui_elements(window=args.window, max_elements=args.max_elements)
+    if args.command == "find-target":
+        return edm.find_target(args.query, args.window, region=args.region, role=args.role)
+
     if args.command == "find-text":
         return edm.find_text(args.query, target=args.target, match=args.match)
     if args.command == "click":

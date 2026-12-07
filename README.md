@@ -28,7 +28,7 @@ edm doctor
 - [Gemini CLI (`docs/integrations/gemini-cli.md`)](docs/integrations/gemini-cli.md)
 - [Agent Skill (`integrations/skills/edm-desktop/SKILL.md`)](integrations/skills/edm-desktop/SKILL.md)
 
-## MCP Tools (23) & CLI Commands
+## MCP Tools (24) & CLI Commands
 
 | MCP Tool (`edm`) | CLI Subcommand | Description |
 |---|---|---|
@@ -39,6 +39,7 @@ edm doctor
 | `zoom` | `edm zoom --obs ID --x X --y Y --w W --h H` | Magnify sub-region up to 4× (lossless PNG first) |
 | `ui_elements` | `edm elements [--window Q]` | Interactive UIA controls + Set-of-Mark preview |
 | `find_text` | `edm find-text QUERY` | Offline Windows OCR search (`contains`, `exact`, `regex`) |
+| `find_target` | `edm find-target QUERY --window Q` | Search a window or region with UIA and OCR. Returns observation marks and matching candidates. |
 | `click` | `edm click --obs ID --x X --y Y` | Addressable click (`obs+xy`, `obs+mark`, `text`, or `screen`) |
 | `move_mouse` | `edm move ...` | Move cursor to addressed point |
 | `drag` | `edm drag --from-... --to-...` | Smooth 20-step drag between two addresses |
@@ -52,7 +53,7 @@ edm doctor
 | `launch` | `edm launch TARGET` | Launch path, Start Menu `.lnk`, AUMID, or URL |
 | `wait_for` | `edm wait KIND` | Wait (≤60 s) for `change`, `stable`, `window`, `window_gone`, or `text` |
 | `clipboard` | `edm clip get\|set` | Read or write Windows clipboard text/image |
-| `run_sequence` | `edm seq --steps JSON` | Pre-validated batch (≤25 steps) under single input lock |
+| `run_sequence` | `edm seq --steps JSON` | Pre-validated batch (≤25 steps) under single input lock [Verified action sequences](docs/integrations/sequence-verification.md) |
 | `request_user_region` | `edm snip [--prompt P]` | Freeze screen for user-drawn region selection (`user_snip`) |
 | `get_user_snips` | `edm snip --list` | Retrieve recent user-snipped observations |
 | — | `edm prune` | Prune observations older than 7 days or > 2 GB |

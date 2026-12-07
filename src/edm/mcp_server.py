@@ -205,6 +205,23 @@ def build_server(edm: Edm | None = None) -> MCPServer:
         return _safe_call(lambda: svc.find_text(query=query, target=target, match=match))
 
     @srv.tool(
+        name="find_target",
+        description=(
+            "Locate controls or text in a window via UIA then OCR. Region is optional "
+            "window-local physical pixels [x,y,width,height]. Role restricts UIA control type; "
+            "OCR candidates have unknown role. Returns candidates without sending input."
+        ),
+        structured_output=False,
+    )
+    def find_target(
+        query: str,
+        window: str,
+        region: list[int] | None = None,
+        role: str | None = None,
+    ) -> list[ContentItem]:
+        return _safe_call(lambda: svc.find_target(query, window, region=region, role=role))
+
+    @srv.tool(
         name="click",
         description=(
             "Click at an addressed target using exactly one mode: (observation_id+x+y), "

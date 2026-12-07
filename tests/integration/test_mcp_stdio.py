@@ -14,7 +14,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import ImageContent, TextContent
 from PIL import Image
 
-EXPECTED_23_TOOLS = {
+EXPECTED_TOOLS = {
     "doctor",
     "list_monitors",
     "list_windows",
@@ -22,6 +22,7 @@ EXPECTED_23_TOOLS = {
     "zoom",
     "ui_elements",
     "find_text",
+    "find_target",
     "click",
     "move_mouse",
     "drag",
@@ -62,8 +63,8 @@ def test_tools_listed_exact_names(tmp_path: Path) -> None:
     async def _check(session: ClientSession) -> None:
         listed = await session.list_tools()
         names = {t.name for t in listed.tools}
-        assert names == EXPECTED_23_TOOLS
-        assert len(names) == 23
+        assert names == EXPECTED_TOOLS
+        assert len(names) == 24
         for tool in listed.tools:
             assert tool.description and len(tool.description.strip()) > 10
 

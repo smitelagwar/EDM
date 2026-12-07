@@ -33,7 +33,7 @@ from edm.actions.mouse import (
     wheel_events,
 )
 from edm.actions.sequence import Step, execute_sequence
-from edm.actions.waits import check_stale, wait_for_stable, wait_until
+from edm.actions.waits import check_stale, run_verification_probe, wait_for_stable, wait_until
 from edm.actions.windowops import WindowActionName
 from edm.actions.windowops import window_action as win32_window_action
 from edm.capture.base import CaptureBackend, Frame
@@ -69,6 +69,7 @@ from edm.observe.render import (
 )
 from edm.observe.store import Mark, Observation, ObservationStore
 from edm.perception.ocr import MatchMode, OcrLine, match_text, ocr_image
+from edm.perception.targets import locate_candidates, search_area
 from edm.perception.uia import Element, ElementProvider, collect_elements
 from edm.snip.overlay import run_snip
 from edm.win32.api import user32
@@ -988,11 +989,14 @@ class Edm:
 
     def wait_for(
         self,
-        kind: Literal["change", "stable", "window", "window_gone", "text"],
+        kind: Literal["change", "stable", "window", "window_gone", "text", "value"],
         target: str = "screen",
         query: str | None = None,
         timeout_s: float = 10.0,
         observe: bool = True,
+        *,
+        expected_value: str | None = None,
+        abortable: bool = False,
     ) -> Result:
         """Wait for a screen, window, or text condition up to *timeout_s* (<= 60 s)."""
         if not math.isfinite(timeout_s) or timeout_s <= 0 or timeout_s > 60.0:
@@ -1001,6 +1005,89 @@ class Edm:
                 f"timeout_s must be in (0, 60], got {timeout_s}.",
                 details={"timeout_s": timeout_s},
             )
+
+        def observed_windows() -> list[WindowInfo]:
+            if abortable and self._windows_provider is list_windows:
+                return list_windows(include_owned=True)
+            return self._windows_provider()
+
+        def check_abort() -> None:
+            if abortable and self.killswitch.triggered():
+                raise EdmError(
+                    ErrorCode.ABORTED_BY_USER, "Verification aborted by the kill switch."
+                )
+
+        deadline = time.monotonic() + timeout_s
+
+        def poll(predicate: Callable[[], bool], *, native: bool = False) -> bool:
+            def probe() -> bool:
+                check_abort()
+                try:
+                    matched = (
+                        run_verification_probe(predicate, deadline, check_abort)
+                        if abortable and native
+                        else predicate()
+                    )
+                except EdmError as exc:
+                    if not abortable or exc.code != ErrorCode.WINDOW_NOT_FOUND:
+                        raise
+                    matched = False
+                check_abort()
+                return matched
+
+            return wait_until(probe, timeout_s, interval_s=0.05 if abortable else 0.2)
+
+        if kind == "value":
+            parsed = parse_target(target)
+            if parsed.query is None or not query or expected_value is None:
+                raise EdmError(
+                    ErrorCode.INVALID_ARGUMENT,
+                    "wait_for value requires a window target, automation ID and expected value.",
+                )
+
+            wq = parse_window_query(parsed.query)
+            matched_hwnd: int | None = None
+
+            def _has_value() -> bool:
+                nonlocal matched_hwnd
+                windows = [
+                    w
+                    for w in observed_windows()
+                    if w.visible and not w.minimized and _matches_query(w, wq)
+                ]
+                if len(windows) != 1:
+                    return False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                elements, truncated = collect_elements(
+                    windows[0].hwnd,
+                    timeout_s=min(remaining, self.cfg.uia_timeout_s),
+                    provider=self._uia_provider,
+                    screen_bounds=self._virtual_screen_provider(),
+                )
+                selected = [el for el in elements if el.automation_id == query]
+                if truncated:
+                    raise EdmError(ErrorCode.UIA_TIMEOUT, "Could not verify a complete UIA tree.")
+                if len(selected) != 1 or selected[0].value != expected_value:
+                    return False
+                matched_hwnd = windows[0].hwnd
+                return True
+
+            if not poll(_has_value, native=True):
+                raise EdmError(
+                    ErrorCode.TIMEOUT,
+                    f"Timed out after {timeout_s}s waiting for the UIA field value.",
+                    details={"kind": kind, "query": query},
+                )
+            return self._settle_and_observe(
+                "wait_for",
+                None,
+                observe=observe,
+                details={"kind": kind, "query": query, "hwnd": matched_hwnd},
+                warnings=[],
+            )
+
         if kind == "text":
             if not query:
                 raise EdmError(ErrorCode.INVALID_ARGUMENT, "wait_for kind='text' requires query.")
@@ -1011,7 +1098,7 @@ class Edm:
                 lines = self._ocr_fn(frame.image, None)
                 return bool(match_text(lines, query, match="contains"))
 
-            ok = wait_until(_has_text, timeout_s)
+            ok = poll(_has_text, native=True)
             if not ok:
                 raise EdmError(
                     ErrorCode.TIMEOUT,
@@ -1057,16 +1144,16 @@ class Edm:
                     f"wait_for kind={kind!r} requires query.",
                 )
             wq = parse_window_query(query)
-            if kind == "window":
-                ok = wait_until(
-                    lambda: any(_matches_query(w, wq) for w in self._windows_provider()),
-                    timeout_s,
-                )
-            else:
-                ok = wait_until(
-                    lambda: not any(_matches_query(w, wq) for w in self._windows_provider()),
-                    timeout_s,
-                )
+
+            def _window_matches() -> bool:
+                matches = [w for w in observed_windows() if _matches_query(w, wq)]
+                if kind == "window_gone":
+                    return not matches
+                if abortable:
+                    return any(w.visible and not w.minimized for w in matches)
+                return bool(matches)
+
+            ok = poll(_window_matches)
             if not ok:
                 raise EdmError(
                     ErrorCode.TIMEOUT,
@@ -1185,6 +1272,84 @@ class Edm:
                     "truncated": truncated,
                 },
                 "warnings": [],
+            },
+            image=img_bytes,
+            mime=mime,
+        )
+
+    def find_target(
+        self,
+        query: str,
+        window: str,
+        region: list[int] | None = None,
+        role: str | None = None,
+    ) -> Result:
+        """Locate named controls and text inside a captured window without acting."""
+        if not query.strip():
+            raise EdmError(ErrorCode.INVALID_ARGUMENT, "find_target requires a name.")
+        win, _ = self._resolve_window(window)
+        target = f"window:hwnd:{win.hwnd}"
+        win_dict = _window_to_dict(win)
+        win_dict["last_popup"] = self.last_active_popup(win.hwnd)
+        frame, _ = self.capturer.capture(parse_target(target))
+        crop = search_area(frame.image.size, region)
+        screen_area = Rect.from_xywh(
+            frame.screen_rect.left + crop.left,
+            frame.screen_rect.top + crop.top,
+            crop.width,
+            crop.height,
+        )
+        warnings: list[str] = []
+        try:
+            elements, truncated = collect_elements(
+                win.hwnd,
+                max_elements=150,
+                timeout_s=self.cfg.uia_timeout_s,
+                provider=self._uia_provider,
+                screen_bounds=screen_area,
+            )
+            if truncated:
+                warnings.append("UIA results are incomplete.")
+        except EdmError as exc:
+            if exc.code not in (ErrorCode.UIA_TIMEOUT, ErrorCode.UIA_UNAVAILABLE):
+                raise
+            elements = []
+            warnings.append(exc.code.value)
+
+        cropped = frame.image.crop((crop.left, crop.top, crop.right, crop.bottom))
+        candidates = locate_candidates(query, role, screen_area, elements, cropped, self._ocr_fn)
+        preview = make_preview(cropped, self.cfg.preview_max_edge)
+        mapping = ImageMapping(frame.screen_rect, crop, preview.size)
+        marks = [
+            Mark(id=index, rect=candidate.rect, label=candidate.name)
+            for index, candidate in enumerate(candidates, 1)
+        ]
+        if marks:
+            preview = draw_marks(preview, _marks_in_image(marks, mapping))
+        obs = self.store.add(frame, preview, mapping, target=target, window=win_dict, marks=marks)
+        img_bytes, mime = encode_image(preview, self.cfg.max_image_bytes)
+        return Result(
+            payload={
+                "ok": True,
+                "action": "find_target",
+                "observation": obs.to_public(),
+                "details": {
+                    "status": "ambiguous"
+                    if len(candidates) > 1
+                    else ("found" if candidates else "not_found"),
+                    "candidates": [
+                        {
+                            "observation_id": obs.id,
+                            "mark": mark.id,
+                            "name": candidate.name,
+                            "role": candidate.role,
+                            "rect_screen": candidate.rect.as_list(),
+                            "reason": candidate.reason,
+                        }
+                        for mark, candidate in zip(marks, candidates, strict=True)
+                    ],
+                },
+                "warnings": warnings,
             },
             image=img_bytes,
             mime=mime,

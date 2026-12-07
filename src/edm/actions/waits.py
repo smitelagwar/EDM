@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import Future
 from typing import TYPE_CHECKING
 
 from PIL import Image
@@ -33,6 +35,55 @@ def wait_until(
         if remaining <= 0:
             return False
         time.sleep(min(interval_s, remaining))
+
+
+_VERIFICATION_PROBE = threading.Lock()
+
+
+def run_verification_probe(
+    predicate: Callable[[], bool],
+    deadline: float,
+    check_abort: Callable[[], None],
+) -> bool:
+    """Wait for one read-only native probe without holding input past its deadline."""
+    check_abort()
+    if time.monotonic() >= deadline:
+        return False
+    if not _VERIFICATION_PROBE.acquire(blocking=False):
+        raise EdmError(ErrorCode.TIMEOUT, "A previous native verification probe is still busy.")
+    result: Future[bool] = Future()
+
+    def worker() -> None:
+        try:
+            matched = predicate()
+        except EdmError as exc:
+            result.set_exception(exc)
+        except Exception as exc:
+            result.set_exception(
+                EdmError(ErrorCode.INTERNAL, f"Native verification failed: {type(exc).__name__}.")
+            )
+        else:
+            result.set_result(matched)
+        finally:
+            _VERIFICATION_PROBE.release()
+
+    thread = threading.Thread(target=worker, daemon=True)
+    try:
+        thread.start()
+    except Exception:
+        _VERIFICATION_PROBE.release()
+        raise
+    while True:
+        check_abort()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        try:
+            matched = result.result(timeout=min(remaining, 0.05))
+        except TimeoutError:
+            continue
+        check_abort()
+        return matched
 
 
 def wait_for_stable(
